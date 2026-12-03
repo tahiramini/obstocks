@@ -110,6 +110,8 @@ if st.button("🔍 Run Screener", use_container_width=True):
         res_df = pd.DataFrame(results).sort_values(by="OR % of Limit", ascending=True)
         res_df["OR % of Limit"] = res_df["OR % of Limit"].astype(str) + "%"
         st.success(f"Found {len(res_df)} matching stocks")
-        st.dataframe(res_df, use_container_width=True, hide_index=True)
+        visible_rows = min(len(res_df), 50)
+        table_height = (visible_rows + 1) * 35 + 3
+        st.dataframe(res_df, use_container_width=True, hide_index=True, height=table_height)
     else:
         st.warning("No stocks matched the criteria.")
