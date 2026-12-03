@@ -61,7 +61,7 @@ def calc_atr(df, period=14):
     high_close = np.abs(df['High'] - df['Close'].shift(1))
     low_close = np.abs(df['Low'] - df['Close'].shift(1))
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    return tr.ewm(alpha=1/period, adjust=False).mean()
+    return tr.rolling(period).mean()
 
 if st.button("🔍 Run Screener", use_container_width=True):
     results = []
