@@ -99,9 +99,8 @@ if st.button("🔍 Run Screener", use_container_width=True):
                 results.append({
                     "Ticker": ticker.replace(".NS", ""),
                     "LTP": round(ltp, 2),
-                    "15m OR Range": round(or_range, 2),
-                    "15m ATR(14)": round(atr_15m, 2),
-                    "Limit (2×ATR)": round(threshold, 2),
+                    "OR": round(or_range, 2),
+                    "2×ATR": round(threshold, 2),
                     "OR % of Limit": pct_of_limit
                 })
         except Exception:
