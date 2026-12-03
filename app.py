@@ -3,8 +3,8 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 
-st.set_page_config(page_title="15m ORB vs ATR Screener", layout="centered")
-st.title("📱 15m ORB vs 15m ATR(14) Screener")
+st.set_page_config(page_title="15m", layout="centered")
+st.title("")
 
 # Hidden settings
 MULTIPLIER = 2.0
