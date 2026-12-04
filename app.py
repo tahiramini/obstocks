@@ -140,13 +140,12 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to):
 
     atr_15m = float(calc_atr(df, 14).iloc[-1])
     threshold = atr_15m * MULTIPLIER
-
+# "15m ATR(14)": round(atr_15m, 2),
     if or_range < threshold:
         return "match", {
             "Ticker": raw_sym,
             "LTP": round(ltp, 2),
             "15m OR Range": round(or_range, 2),
-            "15m ATR(14)": round(atr_15m, 2),
             "Limit (2×ATR)": round(threshold, 2),
             "OR % of Limit": round((or_range / threshold) * 100, 1)
         }
