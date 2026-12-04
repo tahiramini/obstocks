@@ -21,9 +21,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Credentials from Streamlit Secrets
-CLIENT_ID = st.secrets["FYERS_CLIENT_ID"]
-SECRET_KEY = st.secrets["FYERS_SECRET_KEY"]
-REDIRECT_URI = st.secrets["REDIRECT_URI"]
+CLIENT_ID = st.secrets["BK9M0XVO0K-100"]
+SECRET_KEY = st.secrets["BVPMDKH1VO"]
+REDIRECT_URI = st.secrets["https://tahirapp.streamlit.app/"]
 
 MULTIPLIER = 2.0
 RAW_TICKERS = [
