@@ -3,11 +3,10 @@ from datetime import datetime, timedelta
 import pytz
 import streamlit as st
 import pandas as pd
-import numpy as np
 from fyers_apiv3 import fyersModel
 
-st.set_page_config(page_title="15m ORB vs ATR Screener", layout="wide")
-st.title("📱 15m ORB vs 15m ATR(14) Screener (FYERS)")
+st.set_page_config(page_title="1H CRT Sweep Screener", layout="wide")
+st.title("📱 1H CRT Sweep Screener (FYERS)")
 
 st.markdown("""
     <style>
@@ -23,7 +22,6 @@ CLIENT_ID = st.secrets["FYERS_CLIENT_ID"]
 SECRET_KEY = st.secrets["FYERS_SECRET_KEY"]
 REDIRECT_URI = st.secrets["REDIRECT_URI"]
 
-MULTIPLIER = 2.0
 RAW_TICKERS = [
     t.strip() for t in (
 "360ONE, ABCAPITAL, ADANIENSOL, ADANIENT, ADANIGREEN, ADANIPORTS, ADANIPOWER, AMBUJACEM, ANANDRATHI, ANGELONE, "
@@ -90,18 +88,11 @@ with st.expander("⚙️ API Speed Settings", expanded=False):
     )
     min_interval = 1.35 if "Standard" in plan else 0.15
 
-# --- 2. Screener Logic ---
-def calc_atr(df, period=14):
-    high_low = df["High"] - df["Low"]
-    high_close = np.abs(df["High"] - df["Close"].shift(1))
-    low_close = np.abs(df["Low"] - df["Close"].shift(1))
-    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    return tr.ewm(alpha=1/period, adjust=False).mean()
-
-def fetch_and_evaluate(fyers, raw_sym, range_from, range_to):
+# --- 2. 1H CRT Screener Logic ---
+def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
     payload = {
         "symbol": f"NSE:{raw_sym}-EQ",
-        "resolution": "15",
+        "resolution": "60",
         "date_format": "1",
         "range_from": range_from,
         "range_to": range_to,
@@ -121,37 +112,54 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to):
         resp["candles"],
         columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"]
     )
-    if len(df) < 15:
+    if len(df) < 3:
         return "skip", None
 
     df["Timestamp"] = pd.to_datetime(df["Timestamp"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
     df.set_index("Timestamp", inplace=True)
 
-    latest_date = df.index[-1].date()
-    today_bars = df[df.index.date == latest_date]
-    or_candle = today_bars.between_time("09:15", "09:15")
-    if or_candle.empty:
+    # Drop the currently forming live candle during market hours
+    last_ts = df.index[-1]
+    market_close = last_ts.replace(hour=15, minute=30, second=0, microsecond=0)
+    candle_close = min(last_ts + timedelta(minutes=60), market_close)
+    if now_ist < candle_close:
+        df = df.iloc[:-1]
+
+    if len(df) < 2:
         return "skip", None
 
-    or_high = float(or_candle["High"].iloc[0])
-    or_low = float(or_candle["Low"].iloc[0])
-    or_range = abs(or_high - or_low)
-    ltp = float(today_bars["Close"].iloc[-1])
+    c1 = df.iloc[-2]  # Accumulation / Mark Candle
+    c2 = df.iloc[-1]  # Manipulation / Sweep Candle
 
-    atr_15m = float(calc_atr(df, 14).iloc[-1])
-    threshold = atr_15m * MULTIPLIER
-# "15m ATR(14)": round(atr_15m, 2),
-    if or_range < threshold:
+    # Bearish CRT: Sweeps High, closes back inside, Low untouched
+    bearish_crt = (
+        (c2["High"] > c1["High"]) and
+        (c2["Close"] < c1["High"]) and
+        (c2["Open"] < c1["High"]) and
+        (c2["Low"] > c1["Low"])
+    )
+
+    # Bullish CRT: Sweeps Low, closes back inside, High untouched
+    bullish_crt = (
+        (c2["Low"] < c1["Low"]) and
+        (c2["Close"] > c1["Low"]) and
+        (c2["Open"] > c1["Low"]) and
+        (c2["High"] < c1["High"])
+    )
+
+    if bearish_crt or bullish_crt:
+        side = "🔴 Bearish CRT" if bearish_crt else "🟢 Bullish CRT"
         return "match", {
             "Ticker": raw_sym,
-            "LTP": round(ltp, 2),
-            "15m OR Range": round(or_range, 2),
-            "Limit (2×ATR)": round(threshold, 2),
-            "OR % of Limit": round((or_range / threshold) * 100, 1)
+            "Side": side,
+            "Sweep Close": round(float(c2["Close"]), 2),
+            "CRT High": round(float(c1["High"]), 2),
+            "CRT Low": round(float(c1["Low"]), 2),
+            "Sweep Time": df.index[-1].strftime("%d-%b %H:%M")
         }
     return "nomatch", None
 
-if st.button("🔍 Run Screener", use_container_width=True):
+if st.button("🔍 Run 1H CRT Screener", use_container_width=True):
     fyers = fyersModel.FyersModel(
         client_id=CLIENT_ID,
         token=st.session_state.access_token,
@@ -161,14 +169,16 @@ if st.button("🔍 Run Screener", use_container_width=True):
 
     ist = pytz.timezone("Asia/Kolkata")
     now_ist = datetime.now(ist)
-    # Cache key updates every 15 minutes during market hours (or once after 3:30 PM)
+
+    # Cache key updates at :15 of every hour (NSE 1H candle close) or once after 3:30 PM
     if now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 30):
         slot_key = f"{now_ist.strftime('%Y-%m-%d')}-EOD"
     else:
-        slot_key = f"{now_ist.strftime('%Y-%m-%d-%H')}-{now_ist.minute // 15}"
+        shifted = now_ist - timedelta(minutes=15)
+        slot_key = shifted.strftime("%Y-%m-%d-%H")
 
     range_to = now_ist.strftime("%Y-%m-%d")
-    range_from = (now_ist - timedelta(days=7)).strftime("%Y-%m-%d")
+    range_from = (now_ist - timedelta(days=10)).strftime("%Y-%m-%d")
 
     results = []
     errors = []
@@ -181,7 +191,7 @@ if st.button("🔍 Run Screener", use_container_width=True):
             status, data = st.session_state.scan_cache[cache_id]
         else:
             t0 = time.time()
-            status, data = fetch_and_evaluate(fyers, sym, range_from, range_to)
+            status, data = fetch_and_evaluate(fyers, sym, range_from, range_to, now_ist)
             if status != "error":
                 st.session_state.scan_cache[cache_id] = (status, data)
             elapsed = time.time() - t0
@@ -197,15 +207,14 @@ if st.button("🔍 Run Screener", use_container_width=True):
         status_box.caption(f"Scanned: {i + 1}/{len(RAW_TICKERS)} | Matches: {len(results)} | Errors: {len(errors)}")
 
     if results:
-        res_df = pd.DataFrame(results).sort_values(by="OR % of Limit", ascending=True)
-        res_df["OR % of Limit"] = res_df["OR % of Limit"].astype(str) + "%"
-        st.success(f"Found {len(res_df)} matching stocks (out of {len(RAW_TICKERS)} scanned)")
+        res_df = pd.DataFrame(results).sort_values(by=["Side", "Ticker"])
+        st.success(f"Found {len(res_df)} 1H CRT setups (out of {len(RAW_TICKERS)} scanned)")
 
         visible_rows = min(len(res_df), 50)
         table_height = (visible_rows + 1) * 35 + 3
         st.dataframe(res_df, use_container_width=True, hide_index=True, height=table_height)
     else:
-        st.warning("No stocks matched the criteria.")
+        st.warning("No stocks matched the 1H CRT criteria.")
 
     if errors:
         with st.expander(f"⚠️ {len(errors)} symbols skipped/errored"):
