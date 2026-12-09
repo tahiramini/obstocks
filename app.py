@@ -4,6 +4,7 @@ import pytz
 import streamlit as st
 import pandas as pd
 from fyers_apiv3 import fyersModel
+from ta.trend import EMAIndicator, ADXIndicator
 
 st.set_page_config(page_title="1H CRT Sweep Screener", layout="wide")
 st.title("📱 1H CRT Sweep Screener (FYERS)")
@@ -79,9 +80,34 @@ with st.expander("⚙️ API Speed Settings", expanded=False):
         index=0
     )
     min_interval = 1.35 if "Standard" in plan else 0.15
+with st.expander("📈 Trend Filter Settings", expanded=True):
 
+    enable_trend_filter = st.checkbox(
+        "Enable Trend Filter",
+        value=True
+    )
+
+    min_adx = st.slider(
+        "Minimum ADX",
+        min_value=15,
+        max_value=50,
+        value=25,
+        step=1
+    )
+
+    enable_di_filter = st.checkbox(
+        "Enable +DI / -DI Confirmation",
+        value=True
+    )
+
+    enable_price_filter = st.checkbox(
+        "Enable Price vs EMA 200 Confirmation",
+        value=True
+    )
 # --- 2. 1H CRT Screener Logic ---
-def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
+def fetch_and_evaluate(
+    fyers, raw_sym, range_from, range_to, now_ist
+):
     payload = {
         "symbol": f"NSE:{raw_sym}-EQ",
         "resolution": "60",
@@ -90,9 +116,9 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
         "range_to": range_to,
         "cont_flag": "1"
     }
+
     resp = fyers.history(data=payload)
 
-    # Automatic backoff retry if rate-limited (-429)
     if resp.get("code") == -429:
         time.sleep(15)
         resp = fyers.history(data=payload)
@@ -102,28 +128,79 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
 
     df = pd.DataFrame(
         resp["candles"],
-        columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"]
+        columns=[
+            "Timestamp", "Open", "High",
+            "Low", "Close", "Volume"
+        ]
     )
-    if len(df) < 3:
-        return "skip", None
 
-    df["Timestamp"] = pd.to_datetime(df["Timestamp"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
+    df["Timestamp"] = pd.to_datetime(
+        df["Timestamp"], unit="s", utc=True
+    ).dt.tz_convert("Asia/Kolkata")
+
     df.set_index("Timestamp", inplace=True)
+    df.sort_index(inplace=True)
+    df = df[~df.index.duplicated(keep="last")]
 
-    # Drop the currently forming live candle during market hours
+    # Remove currently forming candle
     last_ts = df.index[-1]
-    market_close = last_ts.replace(hour=15, minute=30, second=0, microsecond=0)
-    candle_close = min(last_ts + timedelta(minutes=60), market_close)
+
+    market_close = last_ts.replace(
+        hour=15, minute=30,
+        second=0, microsecond=0
+    )
+
+    candle_close = min(
+        last_ts + timedelta(minutes=60),
+        market_close
+    )
+
     if now_ist < candle_close:
-        df = df.iloc[:-1]
+        df = df.iloc[:-1].copy()
 
-    if len(df) < 2:
-        return "skip", None
+    # Minimum historical candles for EMA 200
+    if len(df) < 200:
+        return "error", "Insufficient EMA 200 history"
 
-    c1 = df.iloc[-2]  # Accumulation / Mark Candle
-    c2 = df.iloc[-1]  # Manipulation / Sweep Candle
+    # ==========================================
+    # EMA CALCULATIONS
+    # ==========================================
 
-    # Bearish CRT: Sweeps High, closes back inside, Low untouched
+    df["EMA20"] = EMAIndicator(
+        close=df["Close"], window=20
+    ).ema_indicator()
+
+    df["EMA50"] = EMAIndicator(
+        close=df["Close"], window=50
+    ).ema_indicator()
+
+    df["EMA200"] = EMAIndicator(
+        close=df["Close"], window=200
+    ).ema_indicator()
+
+    # ==========================================
+    # ADX AND DIRECTIONAL INDICATORS
+    # ==========================================
+
+    adx_indicator = ADXIndicator(
+        high=df["High"],
+        low=df["Low"],
+        close=df["Close"],
+        window=14
+    )
+
+    df["ADX"] = adx_indicator.adx()
+    df["Plus_DI"] = adx_indicator.adx_pos()
+    df["Minus_DI"] = adx_indicator.adx_neg()
+
+    # Latest two completed candles
+    c1 = df.iloc[-2]
+    c2 = df.iloc[-1]
+
+    # ==========================================
+    # ORIGINAL CRT CONDITIONS
+    # ==========================================
+
     bearish_crt = (
         (c2["High"] > c1["High"]) and
         (c2["Close"] < c1["High"]) and
@@ -131,7 +208,6 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
         (c2["Low"] > c1["Low"])
     )
 
-    # Bullish CRT: Sweeps Low, closes back inside, High untouched
     bullish_crt = (
         (c2["Low"] < c1["Low"]) and
         (c2["Close"] > c1["Low"]) and
@@ -139,16 +215,128 @@ def fetch_and_evaluate(fyers, raw_sym, range_from, range_to, now_ist):
         (c2["High"] < c1["High"])
     )
 
-    if bearish_crt or bullish_crt:
-        side = "🔴 Bearish CRT" if bearish_crt else "🟢 Bullish CRT"
+    if not (bullish_crt or bearish_crt):
+        return "nomatch", None
+
+    # ==========================================
+    # TREND DIRECTION
+    # ==========================================
+
+    bullish_trend = (
+        c2["EMA20"] > c2["EMA50"] > c2["EMA200"]
+    )
+
+    bearish_trend = (
+        c2["EMA20"] < c2["EMA50"] < c2["EMA200"]
+    )
+
+    if bullish_trend:
+        trend = "🟢 Bullish"
+    elif bearish_trend:
+        trend = "🔴 Bearish"
+    else:
+        trend = "🟡 Mixed"
+
+    # ==========================================
+    # TREND STRENGTH
+    # ==========================================
+
+    adx = float(c2["ADX"])
+    plus_di = float(c2["Plus_DI"])
+    minus_di = float(c2["Minus_DI"])
+
+    if adx < 20:
+        strength = "Weak"
+    elif adx < 25:
+        strength = "Developing"
+    elif adx < 40:
+        strength = "Strong"
+    elif adx < 60:
+        strength = "Very Strong"
+    else:
+        strength = "Extreme"
+
+    # ==========================================
+    # DIRECTIONAL CONFIRMATION
+    # ==========================================
+
+    bullish_di = plus_di > minus_di
+    bearish_di = minus_di > plus_di
+
+    if bullish_di:
+        di_direction = "Bullish"
+    elif bearish_di:
+        di_direction = "Bearish"
+    else:
+        di_direction = "Neutral"
+
+    # ==========================================
+    # FINAL FILTER CONDITIONS
+    # ==========================================
+
+    bullish_setup = bullish_crt
+    bearish_setup = bearish_crt
+
+    if enable_trend_filter:
+        bullish_setup = (
+            bullish_setup
+            and bullish_trend
+            and adx >= min_adx
+        )
+
+        bearish_setup = (
+            bearish_setup
+            and bearish_trend
+            and adx >= min_adx
+        )
+
+    if enable_di_filter:
+        bullish_setup = bullish_setup and bullish_di
+        bearish_setup = bearish_setup and bearish_di
+
+    if enable_price_filter:
+        bullish_setup = (
+            bullish_setup
+            and c2["Close"] > c2["EMA200"]
+        )
+
+        bearish_setup = (
+            bearish_setup
+            and c2["Close"] < c2["EMA200"]
+        )
+
+    # ==========================================
+    # SCREENER OUTPUT
+    # ==========================================
+
+    if bullish_setup or bearish_setup:
+
+        side = (
+            "🟢 Bullish CRT"
+            if bullish_setup
+            else "🔴 Bearish CRT"
+        )
+
         return "match", {
             "Ticker": raw_sym,
             "Side": side,
+            "Trend": trend,
+            "Strength": strength,
+            "ADX": round(adx, 2),
+            "+DI": round(plus_di, 2),
+            "-DI": round(minus_di, 2),
+            "DI Direction": di_direction,
+            "EMA 20": round(float(c2["EMA20"]), 2),
+            "EMA 50": round(float(c2["EMA50"]), 2),
+            "EMA 200": round(float(c2["EMA200"]), 2),
             "Sweep Close": round(float(c2["Close"]), 2),
             "CRT High": round(float(c1["High"]), 2),
             "CRT Low": round(float(c1["Low"]), 2),
-            "Sweep Time": df.index[-1].strftime("%d-%b %H:%M")
+            "Sweep Time": df.index[-1].strftime(
+                "%d-%b %H:%M"
+            )
         }
+
     return "nomatch", None
 
 if st.button("🔍 Run 1H CRT Screener", use_container_width=True):
@@ -170,7 +358,7 @@ if st.button("🔍 Run 1H CRT Screener", use_container_width=True):
         slot_key = shifted.strftime("%Y-%m-%d-%H")
 
     range_to = now_ist.strftime("%Y-%m-%d")
-    range_from = (now_ist - timedelta(days=10)).strftime("%Y-%m-%d")
+    range_from = (now_ist - timedelta(days=100)).strftime("%Y-%m-%d")
 
     results = []
     errors = []
@@ -178,7 +366,13 @@ if st.button("🔍 Run 1H CRT Screener", use_container_width=True):
     status_box = st.empty()
 
     for i, sym in enumerate(RAW_TICKERS):
-        cache_id = f"{slot_key}:{sym}"
+        cache_id = (
+    f"v2:{slot_key}:{sym}:"
+    f"{enable_trend_filter}:"
+    f"{min_adx}:"
+    f"{enable_di_filter}:"
+    f"{enable_price_filter}"
+)
         if cache_id in st.session_state.scan_cache:
             status, data = st.session_state.scan_cache[cache_id]
         else:
@@ -199,7 +393,10 @@ if st.button("🔍 Run 1H CRT Screener", use_container_width=True):
         status_box.caption(f"Scanned: {i + 1}/{len(RAW_TICKERS)} | Matches: {len(results)} | Errors: {len(errors)}")
 
     if results:
-        res_df = pd.DataFrame(results).sort_values(by=["Side", "Ticker"])
+        res_df = pd.DataFrame(results).sort_values(
+    by=["Side", "ADX"],
+    ascending=[True, False]
+)
         st.success(f"Found {len(res_df)} 1H CRT setups (out of {len(RAW_TICKERS)} scanned)")
 
         visible_rows = min(len(res_df), 50)
