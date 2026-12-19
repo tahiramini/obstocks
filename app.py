@@ -38,14 +38,14 @@ def trends(rows, cutoff):
     for i,ts in enumerate(sorted(candles)):
         h,l,c = candles[ts]
         tr = h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
-        if i < 10:
+        if i < 20:
             total += tr
-            atr = total/10
+            atr = total/20
         else:
-            atr = (9*atr+tr)/10
-        if i >= 9:
-            u,b = (h+l)/2+2.5*atr, (h+l)/2-2.5*atr
-            if i == 9:
+            atr = (19*atr+tr)/20
+        if i >= 19:
+            u,b = (h+l)/2+2*atr, (h+l)/2-2*atr
+            if i == 19:
                 upper,lower,bull = u,b,False
             else:
                 upper = u if u < upper or prev > upper else upper
@@ -94,7 +94,7 @@ def main():
     from fyers_apiv3 import fyersModel
     st.set_page_config(page_title='Supertrend alerts',page_icon='🔔')
     st.title('Supertrend alerts')
-    st.caption('NSE equities  ·  5 min  ·  ATR 10  ·  Factor 2.5  ·  IST  ·  Alerts only')
+    st.caption('NSE equities  ·  5 min  ·  ATR 20  ·  Factor 2  ·  IST  ·  Alerts only')
     s = st.session_state
     s.setdefault('symbol','')
     s.setdefault('log',[])
@@ -185,7 +185,7 @@ def main():
                 side = 'Bearish → Bullish • EXIT SHORT' if bull else 'Bullish → Bearish • EXIT LONG'
                 delay = 'Delayed • ' if target > ts else ''
                 msg = (f'{delay}{s.symbol} • {side}\n{clock(ts):%d %b %Y %H:%M} IST'
-                       f' • 5m close ₹{c:.2f} • Supertrend (10, 2.5) ₹{level:.2f}')
+                       f' • 5m close ₹{c:.2f} • Supertrend (20, 2) ₹{level:.2f}')
                 s.log.insert(0,(msg,notify(bot,chat,msg)))
                 ring = True
     if s.error:
